@@ -16,6 +16,8 @@ describe('escape test', () => {
 \\lstset{
   escapeinside={<@}{@>},
   columns=fullflexible,
+  keepspaces=true,
+  backgroundcolor={},
   basicstyle=\\footnotesize\\ttfamily\\color{24292E},
 }
 \\begin{lstlisting}
@@ -39,6 +41,8 @@ describe('escape test', () => {
 \\lstset{
   escapeinside={<@}{@>},
   columns=fullflexible,
+  keepspaces=true,
+  backgroundcolor={},
   basicstyle=\\footnotesize\\ttfamily\\color{24292E},
 }
 \\begin{lstlisting}

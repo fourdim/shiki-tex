@@ -17,10 +17,12 @@ describe('basic test', () => {
 \\lstset{
   escapeinside={<@}{@>},
   columns=fullflexible,
+  keepspaces=true,
+  backgroundcolor={},
   basicstyle=\\footnotesize\\ttfamily\\color{24292E},
 }
 \\begin{lstlisting}
-console.<@\\textcolor{6F42C1}{log}@>(<@\\textcolor{032F62}{"Hello,\\texttt{ }world!"}@>);
+console.<@\\textcolor{6F42C1}{log}@>(<@\\textcolor{032F62}{"Hello,\\ world!"}@>);
 \\end{lstlisting}
 `.trim()
     expect(content).toBe(expected)

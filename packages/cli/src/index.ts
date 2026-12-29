@@ -22,6 +22,15 @@ export const run = async (
   const { options, args } = cli.parse(argv);
   const files = args;
 
+  const escapeInside = String(options.escapeInside).split(',');
+  if (escapeInside.length !== 2 || escapeInside.some(marker => !marker)) {
+    throw new Error('--escape-inside must be in the format "left,right"');
+  }
+
+  if (options.lang !== undefined && typeof options.lang !== 'string') {
+    throw new Error('--lang needs a value');
+  }
+
   const colorStore = new Map<string, string>();
 
   const result = await Promise.all(files.map(async (path) => {
@@ -31,7 +40,7 @@ export const run = async (
     return await codeToLaTeX(code, {
       lang: ext,
       theme: options.theme,
-      escapeInside: options.escapeInside.split(',') as EscapeInsidePair,
+      escapeInside: escapeInside as EscapeInsidePair,
     }).then(([LaTeX, colorCache]) => {
       for (const [color, colorDef] of colorCache.entries()) {
         if (!colorStore.has(color)) {
@@ -39,6 +48,8 @@ export const run = async (
         }
       }
       return [code, LaTeX];
+    }).catch((error) => {
+      throw new Error(`${path}: ${error.message}`, { cause: error });
     })
   }));
 
@@ -63,4 +74,7 @@ export const run = async (
   }
 }
 
-run();
+run().catch((error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});

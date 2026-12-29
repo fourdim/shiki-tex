@@ -18,18 +18,23 @@ const escapeList = new Map<string, string>([
   ['^', '\\textasciicircum' + RealSpacePlaceholder],
 ]);
 
-const escape = (str: string) => {
+// listings keeps the first character of the closing marker active inside an
+// escape, so highlighted text has to spell that character as `\symbol`.
+const escape = (str: string, activeChar: string) => {
   let result = '';
   for (const char of str) {
-    if (escapeList.has(char)) {
+    if (char === activeChar) {
+      result += `\\symbol{${char.charCodeAt(0)}}`;
+    } else if (escapeList.has(char)) {
       result += escapeList.get(char);
     } else {
       result += char;
     }
   }
-  result = result.replace(/ {1,}/g, (match) => {
-    return '\\texttt{' + match + '}';
-  });
+  // Stop fonts from merging pairs such as `--`, `<<` and `''` into one glyph.
+  result = result.replace(/([-<>,`'])(?=\1)|[?!](?=`)/g, '$&{}');
+  // `\ ` keeps every space, and adds no extra space after punctuation.
+  result = result.replaceAll(' ', '\\ ');
   return result.replaceAll(RealSpacePlaceholder, ' ');
 }
 
@@ -79,6 +84,40 @@ const colorExtract = (str: string) => {
   return null;
 }
 
+const fallbackEscapePairs: EscapeInsidePair[] = [
+  ['<@', '@>'],
+  ['(@', '@)'],
+  ['|@', '@|'],
+  ['[@', '@]'],
+  ['/@', '@/'],
+  [':@', '@:'],
+  ['=@', '@='],
+];
+
+// listings misreads a marker whose first character occurs in it again, and a
+// closing marker that starts with `=`. Letters, digits and TeX syntax characters
+// would match the commands written inside the escape.
+const isUsable = ([left, right]: EscapeInsidePair) =>
+  [left, right].every(marker => marker && !/[\sA-Za-z0-9\\{}%#^]|^(.).*\1/.test(marker))
+  && right[0] !== '=';
+
+const textOf = (node: HtmlAST): string => {
+  if ('children' in node) return node.children.map(textOf).join('');
+  return node.type === 'text' ? node.value : '';
+}
+
+const collides = (content: string, pair: EscapeInsidePair) =>
+  pair.some(marker => content.includes(marker));
+
+// Use the first pair that is safe for this code.
+const resolveEscapeInside = (content: string, preferred: EscapeInsidePair): EscapeInsidePair => {
+  const pair = [preferred, ...fallbackEscapePairs].find(markers => isUsable(markers) && !collides(content, markers));
+  if (!pair) {
+    throw new Error('Every available escapeInside pair conflicts with the code. Pass a pair that does not occur in it.');
+  }
+  return pair;
+}
+
 export const codeToLaTeX = async (
   content: string,
   options: {
@@ -92,7 +131,13 @@ export const codeToLaTeX = async (
     theme: options.theme,
   });
 
-  const [escapeLeft, escapeRight] = options.escapeInside;
+  const [escapeLeft, escapeRight] = resolveEscapeInside(textOf(ast), options.escapeInside);
+
+  const escapeText = (str: string) => escapeLeft + escape(str, escapeRight[0]) + escapeRight;
+
+  // listings cannot read multi-byte characters directly under pdfLaTeX.
+  const plainText = (str: string) =>
+    str.replace(/[^\x00-\x7F]+/g, match => escapeLeft + match + escapeRight);
 
   const colorCache = new Map<string, string>();
 
@@ -108,7 +153,10 @@ export const codeToLaTeX = async (
         const styles = style.split(';');
         const pendingStyleList: string[] = [];
         pendingStyleList.push(`\\lstset{`);
-        pendingStyleList.push(`  escapeinside={${escapeLeft}}{${escapeRight}},\n  columns=fullflexible,`);
+        pendingStyleList.push(`  escapeinside={${escapeLeft}}{${escapeRight}},\n  columns=fullflexible,\n  keepspaces=true,`);
+        // Always set both: \lstset also applies to every later listing.
+        let background = '{}';
+        let basicStyle = '\\footnotesize\\ttfamily';
         for (const s of styles) {
           const [key, value] = s.split(':');
           const color = colorExtract(value.trim());
@@ -117,17 +165,21 @@ export const codeToLaTeX = async (
               const colorDef = defineColor(color);
               colorCache.set(color, colorDef);
             }
-            pendingStyleList.push(`  backgroundcolor=\\color{${color}},`);
+            background = `\\color{${color}}`;
           }
-          if (key.trim() === 'color' && color && color !== '000000') {
-            if (!colorCache.has(color)) {
-              const colorDef = defineColor(color);
-              colorCache.set(color, colorDef);
+          if (key.trim() === 'color' && color) {
+            if (color !== '000000') {
+              if (!colorCache.has(color)) {
+                const colorDef = defineColor(color);
+                colorCache.set(color, colorDef);
+              }
+              basicStyle += `\\color{${color}}`;
             }
             context.fontColor = color;
-            pendingStyleList.push(`  basicstyle=\\footnotesize\\ttfamily\\color{${color}},`);
           }
         }
+        pendingStyleList.push(`  backgroundcolor=${background},`);
+        pendingStyleList.push(`  basicstyle=${basicStyle},`);
         pendingStyleList.push("}\n");
         context.resultLaTeX += pendingStyleList.join('\n');
       }
@@ -136,17 +188,22 @@ export const codeToLaTeX = async (
       context.resultLaTeX += `\\begin{lstlisting}\n`;
     }
     if (o.node.type === 'text') {
-      if (o.parent?.node.type === 'element' && o.parent.node.tagName === 'span') {
+      const parent = o.parent?.node;
+      // Spans without a color, as in `text`, are written as is.
+      if (parent?.type === 'element' && parent.tagName === 'span' && colorExtract(String(parent.properties.style ?? ''))) {
         context.preparedBuffer = o.node.value;
       } else {
-        context.resultLaTeX += o.node.value;
+        context.resultLaTeX += plainText(o.node.value);
       }
     }
   });
 
   walker.setLeave((o, context) => {
     if (o.node.type === 'element' && o.node.tagName === 'code') {
-      context.resultLaTeX += '\n\\end{lstlisting}';
+      // The code itself must not end the listing.
+      const end = '\\end{lstlisting}';
+      context.resultLaTeX = context.resultLaTeX.replaceAll(end, () => escapeText(end));
+      context.resultLaTeX += '\n' + end;
     }
     if (o.node.type === 'element' && o.node.tagName === 'span') {
       if (o.node.properties.style) {
@@ -156,13 +213,13 @@ export const codeToLaTeX = async (
           let [trimmed, before, after] = getTrimmed(context.preparedBuffer);
           context.resultLaTeX += before;
           if (color in colorCache) {
-            context.resultLaTeX += `${escapeLeft}\\textcolor{${color}}{${escape(trimmed)}}${escapeRight}`;
+            context.resultLaTeX += `${escapeLeft}\\textcolor{${color}}{${escape(trimmed, escapeRight[0])}}${escapeRight}`;
           } if (color === context.fontColor) {
-            context.resultLaTeX += trimmed;
+            context.resultLaTeX += plainText(trimmed);
           } else {
             const colorDef = defineColor(color);
             colorCache.set(color, colorDef);
-            context.resultLaTeX += `${escapeLeft}\\textcolor{${color}}{${escape(trimmed)}}${escapeRight}`;
+            context.resultLaTeX += `${escapeLeft}\\textcolor{${color}}{${escape(trimmed, escapeRight[0])}}${escapeRight}`;
           }
           context.resultLaTeX += after;
         }
