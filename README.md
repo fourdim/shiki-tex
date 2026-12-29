@@ -2,6 +2,8 @@
 
 A beautiful syntax highlighter for LaTeX code listing based on [Shiki](https://github.com/shikijs/shiki).
 
+It is a good fit for submission systems that disable shell escape, such as [arXiv](https://info.arxiv.org/help/faq/mistakes.html), with no `minted` cache to upload.
+
 [🚀 Playground](https://shiki-tex.vercel.app/)
 
 ## Get Started
